@@ -3,7 +3,7 @@ Lê credenciais das variáveis de ambiente (GitHub Secrets) e grava auto.json.
 Não imprime dados de clientes nem valores: os logs do repositório são públicos.
 """
 import json, os, sys, time, datetime as dt
-import urllib.request, urllib.parse
+import urllib.request, urllib.parse, urllib.error
 
 API_VER = "2026-10"
 OUT = sys.argv[1] if len(sys.argv) > 1 else "auto.json"
@@ -22,10 +22,18 @@ def http(method, url, headers=None, body=None, timeout=60):
 def shopify():
     shop = os.environ["SHOPIFY_SHOP"].strip()
     base = f"https://{shop}.myshopify.com/admin"
-    tok = http("POST", f"{base}/oauth/access_token", body={
+    form = urllib.parse.urlencode({
         "client_id": os.environ["SHOPIFY_CLIENT_ID"].strip(),
         "client_secret": os.environ["SHOPIFY_CLIENT_SECRET"].strip(),
-        "grant_type": "client_credentials"})["access_token"]
+        "grant_type": "client_credentials"}).encode()
+    req = urllib.request.Request(f"{base}/oauth/access_token", data=form, method="POST",
+                                 headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            tok = json.loads(r.read().decode())["access_token"]
+    except urllib.error.HTTPError as e:
+        body = e.read().decode(errors="ignore")[:200]
+        raise RuntimeError(f"token {e.code}: {body}")
     H = {"X-Shopify-Access-Token": tok}
     gql = lambda q, v=None: http("POST", f"{base}/api/{API_VER}/graphql.json", H, {"query": q, "variables": v or {}})
 
