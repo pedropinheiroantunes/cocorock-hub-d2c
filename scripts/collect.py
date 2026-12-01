@@ -208,8 +208,29 @@ def meta():
     return out
 
 
+# ---------------- Yever (cupons e carrinhos) ----------------
+def yever():
+    tok = os.environ.get("YEVER_API_TOKEN", "").strip()
+    if not tok:
+        raise RuntimeError("YEVER_API_TOKEN ainda não cadastrado")
+    H = {"Authorization": f"Bearer {tok}", "Accept": "application/json"}
+    base = "https://api.yever.com.br/api/v1"
+    try:
+        c = http("GET", f"{base}/coupon/list", H)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"coupon/list {e.code}")
+    rows = c.get("data", c if isinstance(c, list) else [])
+    out = {"cupons_total": len(rows) if isinstance(rows, list) else None}
+    # cupons únicos criados pelo robô (prefixo CROCK-)
+    if isinstance(rows, list):
+        mine = [r for r in rows if str(r.get("code", "")).startswith("CROCK-")]
+        out["cupons_unicos"] = len(mine)
+        out["cupons_unicos_usados"] = sum(1 for r in mine if (r.get("used") or r.get("quantity_used") or 0))
+    return out
+
+
 auto = {"gerado_em": now.isoformat(timespec="minutes")}
-for name, fn in (("shopify", shopify), ("martz", martz), ("meta", meta)):
+for name, fn in (("shopify", shopify), ("martz", martz), ("meta", meta), ("yever", yever)):
     try:
         auto[name] = fn()
         status[name] = "ok"
