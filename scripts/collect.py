@@ -95,8 +95,17 @@ def shopify():
             e["total"] += s
             if str(rec.get("referrer_name")) == "Google":
                 e["google"] += s
+        # consulta própria para o Google (o filtro no WHERE é o mesmo usado no admin)
+        r2 = gql(sq, {"q": "FROM sessions SHOW sessions WHERE referrer_name = 'Google' GROUP BY week SINCE -12w UNTIL today ORDER BY week ASC"})
+        t2 = r2["data"]["shopifyqlQuery"]["tableData"]
+        c2 = [c["name"] for c in t2["columns"]]
+        rows2 = t2["rows"] if isinstance(t2["rows"], list) else json.loads(t2["rows"])
+        for row in rows2:
+            rec = row if isinstance(row, dict) else dict(zip(c2, row))
+            w = str(rec.get("week"))[:10]
+            wk.setdefault(w, {"semana": w, "total": 0, "google": 0})["google"] = int(float(rec.get("sessions") or 0))
         out["sessoes_semanais"] = [wk[k] for k in sorted(wk)]
-        status["shopify_sessoes"] = "ok"
+        status["shopify_sessoes"] = "ok" if any(v["google"] for v in wk.values()) else "ok (Google sem dados)"
     except Exception as ex:
         status["shopify_sessoes"] = "falhou: " + type(ex).__name__
     return out
