@@ -226,6 +226,18 @@ def yever():
         mine = [r for r in rows if str(r.get("code", "")).startswith("CROCK-")]
         out["cupons_unicos"] = len(mine)
         out["cupons_unicos_usados"] = sum(1 for r in mine if (r.get("used") or r.get("quantity_used") or 0))
+    # formato do link de recuperação de carrinho (sem dados pessoais)
+    try:
+        import re
+        cr = http("GET", f"{base}/cart/list", H)
+        carts = cr.get("data", cr if isinstance(cr, list) else [])
+        if carts:
+            c0 = carts[0]
+            out["campos_carrinho"] = sorted(list(c0.keys()))[:40]
+            links = [str(v) for k, v in c0.items() if isinstance(v, str) and v.startswith("http")]
+            out["padrao_links_carrinho"] = [re.sub(r"([/=?&])[A-Za-z0-9_\-]{6,}", r"\1<id>", l) for l in links][:5]
+    except Exception as ex:
+        out["padrao_links_carrinho"] = "falhou: " + type(ex).__name__
     return out
 
 
