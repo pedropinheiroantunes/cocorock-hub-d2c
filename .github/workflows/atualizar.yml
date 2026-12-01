@@ -23,6 +23,7 @@ jobs:
           SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
           SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
           MARTZ_API_KEY: ${{ secrets.MARTZ_API_KEY }}
+          META_TOKEN: ${{ secrets.META_TOKEN }}
         run: python scripts/collect.py "$RUNNER_TEMP/auto.json"
       - name: Montar painel cifrado
         env:

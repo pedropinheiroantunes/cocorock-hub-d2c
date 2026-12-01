@@ -166,8 +166,50 @@ def martz():
     }
 
 
+# ---------------- Meta (Instagram, Página, anúncios) ----------------
+def meta():
+    tok = os.environ.get("META_TOKEN", "").strip()
+    if not tok:
+        raise RuntimeError("META_TOKEN ainda não cadastrado")
+    G = "https://graph.facebook.com/v23.0"
+    get = lambda path, **p: http("GET", f"{G}/{path}?" + urllib.parse.urlencode({**p, "access_token": tok}))
+    out = {}
+    pages = get("me/accounts", fields="id,name,followers_count,fan_count,instagram_business_account").get("data", [])
+    if pages:
+        pg = pages[0]
+        out["facebook"] = {"seguidores": pg.get("followers_count") or pg.get("fan_count")}
+        ig = (pg.get("instagram_business_account") or {}).get("id")
+        if ig:
+            info = get(ig, fields="username,followers_count,media_count")
+            out["instagram"] = {"usuario": info.get("username"), "seguidores": info.get("followers_count"), "posts": info.get("media_count")}
+            try:
+                since = int((now - dt.timedelta(days=28)).timestamp())
+                ins = get(f"{ig}/insights", metric="reach,follower_count", period="day", since=since, until=int(now.timestamp())).get("data", [])
+                for m in ins:
+                    vals = [v.get("value", 0) for v in m.get("values", [])]
+                    out["instagram"][m["name"] + "_28d"] = sum(vals)
+            except Exception as ex:
+                out["instagram"]["insights"] = "indisponível: " + type(ex).__name__
+    accts = get("me/adaccounts", fields="id,name,currency").get("data", [])
+    ads = []
+    for a in accts[:3]:
+        r = get(f"{a['id']}/insights", fields="spend,impressions,clicks,actions,action_values,purchase_roas",
+                time_increment="monthly",
+                time_range=json.dumps({"since": (now - dt.timedelta(days=185)).strftime("%Y-%m-%d"), "until": now.strftime("%Y-%m-%d")}))
+        for row in r.get("data", []):
+            acts = {x["action_type"]: float(x["value"]) for x in row.get("actions", [])}
+            vals = {x["action_type"]: float(x["value"]) for x in row.get("action_values", [])}
+            ads.append({"mes": row["date_start"][:7], "conta": a.get("name"),
+                        "investimento": round(float(row.get("spend", 0)), 2),
+                        "cliques": int(row.get("clicks", 0)),
+                        "compras": int(acts.get("purchase", acts.get("offsite_conversion.fb_pixel_purchase", 0))),
+                        "valor_compras": round(vals.get("purchase", vals.get("offsite_conversion.fb_pixel_purchase", 0)), 2)})
+    out["anuncios_mensal"] = ads
+    return out
+
+
 auto = {"gerado_em": now.isoformat(timespec="minutes")}
-for name, fn in (("shopify", shopify), ("martz", martz)):
+for name, fn in (("shopify", shopify), ("martz", martz), ("meta", meta)):
     try:
         auto[name] = fn()
         status[name] = "ok"
