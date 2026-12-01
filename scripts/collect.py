@@ -1,0 +1,161 @@
+"""Coleta automática do Hub D2C (Shopify + Martz).
+Lê credenciais das variáveis de ambiente (GitHub Secrets) e grava auto.json.
+Não imprime dados de clientes nem valores: os logs do repositório são públicos.
+"""
+import json, os, sys, time, datetime as dt
+import urllib.request, urllib.parse
+
+API_VER = "2026-10"
+OUT = sys.argv[1] if len(sys.argv) > 1 else "auto.json"
+now = dt.datetime.now(dt.timezone(dt.timedelta(hours=-3)))
+status = {}
+
+
+def http(method, url, headers=None, body=None, timeout=60):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+# ---------------- Shopify ----------------
+def shopify():
+    shop = os.environ["SHOPIFY_SHOP"].strip()
+    base = f"https://{shop}.myshopify.com/admin"
+    tok = http("POST", f"{base}/oauth/access_token", body={
+        "client_id": os.environ["SHOPIFY_CLIENT_ID"].strip(),
+        "client_secret": os.environ["SHOPIFY_CLIENT_SECRET"].strip(),
+        "grant_type": "client_credentials"})["access_token"]
+    H = {"X-Shopify-Access-Token": tok}
+    gql = lambda q, v=None: http("POST", f"{base}/api/{API_VER}/graphql.json", H, {"query": q, "variables": v or {}})
+
+    since = (now - dt.timedelta(days=190)).strftime("%Y-%m-%d")
+    q = """query($c:String,$q:String){orders(first:250,after:$c,query:$q,sortKey:CREATED_AT){
+      pageInfo{hasNextPage endCursor}
+      nodes{createdAt cancelledAt displayFinancialStatus
+        currentTotalPriceSet{shopMoney{amount}} customer{id}}}}"""
+    orders, cur = [], None
+    for _ in range(40):
+        r = gql(q, {"c": cur, "q": f"created_at:>={since}"})
+        if "errors" in r:
+            raise RuntimeError("graphql orders: " + str(r["errors"])[:200])
+        d = r["data"]["orders"]
+        orders += d["nodes"]
+        if not d["pageInfo"]["hasNextPage"]:
+            break
+        cur = d["pageInfo"]["endCursor"]
+
+    months, seen_first = {}, {}
+    paid = [o for o in orders if not o["cancelledAt"] and o["displayFinancialStatus"] in ("PAID", "PARTIALLY_REFUNDED", "PARTIALLY_PAID")]
+    paid.sort(key=lambda o: o["createdAt"])
+    for o in paid:
+        m = o["createdAt"][:7]
+        e = months.setdefault(m, {"mes": m, "pedidos": 0, "receita": 0.0, "clientes": set()})
+        e["pedidos"] += 1
+        e["receita"] += float(o["currentTotalPriceSet"]["shopMoney"]["amount"])
+        if o["customer"]:
+            e["clientes"].add(o["customer"]["id"])
+    mensal = []
+    for m in sorted(months):
+        e = months[m]
+        mensal.append({"mes": m, "pedidos": e["pedidos"], "receita": round(e["receita"], 2), "clientes": len(e["clientes"])})
+
+    # últimos 7 dias, diário
+    d7 = {}
+    for o in paid:
+        day = o["createdAt"][:10]
+        if day >= (now - dt.timedelta(days=7)).strftime("%Y-%m-%d"):
+            x = d7.setdefault(day, {"dia": day, "pedidos": 0, "receita": 0.0})
+            x["pedidos"] += 1
+            x["receita"] = round(x["receita"] + float(o["currentTotalPriceSet"]["shopMoney"]["amount"]), 2)
+
+    out = {"mensal": mensal[-6:], "ultimos7": [d7[k] for k in sorted(d7)]}
+
+    # sessões por semana (ShopifyQL); opcional
+    try:
+        sq = """query($q:String!){shopifyqlQuery(query:$q){parseErrors tableData{columns{name} rows}}}"""
+        r = gql(sq, {"q": "FROM sessions SHOW sessions GROUP BY week, referrer_name SINCE -12w UNTIL today ORDER BY week ASC"})
+        t = r["data"]["shopifyqlQuery"]["tableData"]
+        cols = [c["name"] for c in t["columns"]]
+        rows = t["rows"] if isinstance(t["rows"], list) else json.loads(t["rows"])
+        wk = {}
+        for row in rows:
+            rec = row if isinstance(row, dict) else dict(zip(cols, row))
+            w = str(rec.get("week"))[:10]
+            s = int(float(rec.get("sessions") or 0))
+            e = wk.setdefault(w, {"semana": w, "total": 0, "google": 0})
+            e["total"] += s
+            if str(rec.get("referrer_name")) == "Google":
+                e["google"] += s
+        out["sessoes_semanais"] = [wk[k] for k in sorted(wk)]
+        status["shopify_sessoes"] = "ok"
+    except Exception as ex:
+        status["shopify_sessoes"] = "falhou: " + type(ex).__name__
+    return out
+
+
+# ---------------- Martz ----------------
+def martz():
+    H = {"X-API-KEY": os.environ["MARTZ_API_KEY"].strip(), "Accept": "application/json"}
+    base = "https://public.martzapis.com.br/v1"
+
+    def pages(path, params=None, limit=60):
+        out, page = [], 1
+        while page <= limit:
+            qs = urllib.parse.urlencode({**(params or {}), "page": page, "per_page": 100})
+            r = http("GET", f"{base}/{path}?{qs}", H)
+            out += r.get("data", [])
+            meta = r.get("meta") or {}
+            if page >= int(meta.get("last_page") or 1):
+                break
+            page += 1
+            time.sleep(0.3)
+        return out
+
+    cust = pages("customers")
+    buyers = [c for c in cust if int(float(c.get("order_amount") or 0)) >= 1]
+    rep = [c for c in buyers if int(float(c.get("order_amount") or 0)) >= 2]
+    today = now.date()
+
+    def days_since(c):
+        d = c.get("last_order_date")
+        if not d:
+            return None
+        try:
+            return (today - dt.date.fromisoformat(d[:10])).days
+        except Exception:
+            return None
+
+    ds = [days_since(c) for c in buyers]
+    tot = sorted((float(c.get("order_total") or 0) / 100 for c in buyers), reverse=True)
+    top10 = sum(tot[: max(1, len(tot) // 10)]) / sum(tot) if sum(tot) else 0
+    seg = {
+        "novos_30d": sum(1 for d in ds if d is not None and d <= 30 and True),
+        "ativos_90d": sum(1 for d in ds if d is not None and d <= 90),
+        "em_risco_91_180d": sum(1 for d in ds if d is not None and 90 < d <= 180),
+        "inativos_180d": sum(1 for d in ds if d is not None and d > 180),
+    }
+    camps = pages("campaigns", limit=5)
+    return {
+        "clientes": len(cust),
+        "compradores": len(buyers),
+        "recompraram": len(rep),
+        "taxa_recompra": round(len(rep) / len(buyers) * 100, 1) if buyers else 0,
+        "ltv_medio": round(sum(tot) / len(tot), 2) if tot else 0,
+        "top10_participacao": round(top10 * 100, 1),
+        "segmentos": seg,
+        "campanhas_ativas": sum(1 for c in camps if c.get("status") == "ACTIVATED"),
+        "whatsapp_valido": sum(1 for c in cust if c.get("is_valid_whatsapp_number")),
+    }
+
+
+auto = {"gerado_em": now.isoformat(timespec="minutes")}
+for name, fn in (("shopify", shopify), ("martz", martz)):
+    try:
+        auto[name] = fn()
+        status[name] = "ok"
+    except Exception as ex:
+        status[name] = "falhou: " + type(ex).__name__ + " " + str(ex)[:120].replace(os.environ.get("MARTZ_API_KEY", "§"), "***")
+auto["status"] = status
+json.dump(auto, open(OUT, "w", encoding="utf-8"), ensure_ascii=False)
+print("status:", json.dumps(status, ensure_ascii=False))
