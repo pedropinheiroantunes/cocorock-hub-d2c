@@ -264,6 +264,29 @@ def yever():
         raise RuntimeError(f"coupon/list {e.code}")
     rows = c.get("data", c if isinstance(c, list) else [])
     out = {"cupons_total": len(rows) if isinstance(rows, list) else None}
+    # vendas por mês (histórico completo; a Shopify só libera os últimos 60 dias)
+    ms, page = {}, 1
+    while page <= 30:
+        r = http("GET", f"{base}/order/list?page={page}", H)
+        for o in r.get("orders", []):
+            if o.get("status") != "paid":
+                continue
+            e = ms.setdefault(o["created_at"][:7], {"pedidos": 0, "receita": 0.0, "frete_cobrado": 0.0, "frete_gratis": 0, "desconto": 0.0, "itens": {}})
+            e["pedidos"] += 1
+            e["receita"] += float(o.get("price_total") or 0)
+            fr = float(o.get("price_shipment") or 0)
+            e["frete_cobrado"] += fr
+            e["frete_gratis"] += fr == 0
+            e["desconto"] += sum(float(o.get(k) or 0) for k in ("price_coupon_discount", "price_offer_discount", "price_bxgy_discount", "price_payment_discount"))
+            for pr in o.get("products", []):
+                x = e["itens"].setdefault((pr.get("product_title") or "", pr.get("variant_title") or "", ""), [0, 0.0])
+                x[0] += int(pr.get("quantity") or 0)
+                x[1] += int(pr.get("quantity") or 0) * float(pr.get("price") or 0)
+        if page >= int((r.get("paginate") or {}).get("last") or 1):
+            break
+        page += 1
+    out["mensal"] = [{"mes": m, **{k: (round(v, 2) if isinstance(v, float) else v) for k, v in e.items() if k != "itens"},
+                      "itens": [[*k, v[0], round(v[1], 2)] for k, v in sorted(e["itens"].items(), key=lambda z: -z[1][0]) if v[0]]} for m, e in sorted(ms.items())]
     # cupons únicos criados pelo robô (prefixo CROCK-)
     if isinstance(rows, list):
         mine = [r for r in rows if str(r.get("code", "")).startswith("CROCK-")]
