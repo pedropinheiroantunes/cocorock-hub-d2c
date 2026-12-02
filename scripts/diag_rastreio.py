@@ -31,7 +31,6 @@ def shopify():
     gql = lambda q, v=None: http("POST", f"{base}/api/2026-10/graphql.json", H, {"query": q, "variables": v or {}})
     r = {}
     r["escopos"] = gql("{currentAppInstallation{accessScopes{handle}}}")
-    r["locais"] = gql("{locations(first:10){nodes{name isActive fulfillsOnlineOrders}}}")
     try:
         r["apps"] = gql("{appInstallations(first:50){nodes{app{title developerName}}}}")
     except Exception as e:
@@ -44,7 +43,6 @@ def shopify():
         shippingAddress{city provinceCode}
         shippingLines(first:3){nodes{title code source carrierIdentifier}}
         fulfillments(first:5){createdAt updatedAt status displayStatus service{serviceName handle} trackingInfo{company number url}}
-        fulfillmentOrders(first:5){nodes{status assignedLocation{name} fulfillAt}}
         metafields(first:20){nodes{namespace key value}}}}}"""
     orders, cur = [], None
     for _ in range(5):
