@@ -30,6 +30,7 @@ def shopify():
     H = {"X-Shopify-Access-Token": tok}
     gql = lambda q, v=None: http("POST", f"{base}/api/2026-10/graphql.json", H, {"query": q, "variables": v or {}})
     r = {}
+    r["pesos"] = gql("{productVariants(first:100){nodes{sku title product{title status} inventoryItem{measurement{weight{value unit}}}}}}")
     r["escopos"] = gql("{currentAppInstallation{accessScopes{handle}}}")
     try:
         r["apps"] = gql("{appInstallations(first:50){nodes{app{title developerName}}}}")
