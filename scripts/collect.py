@@ -108,6 +108,34 @@ def shopify():
         status["shopify_sessoes"] = "ok" if any(v["google"] for v in wk.values()) else "ok (Google sem dados)"
     except Exception as ex:
         status["shopify_sessoes"] = "falhou: " + type(ex).__name__
+
+    # sessões por mês + decomposição LMDI da receita (sessões × conversão × ticket)
+    try:
+        import math
+        sq = """query($q:String!){shopifyqlQuery(query:$q){parseErrors tableData{columns{name} rows}}}"""
+        r = gql(sq, {"q": "FROM sessions SHOW sessions GROUP BY month SINCE -6m UNTIL today ORDER BY month ASC"})
+        t = r["data"]["shopifyqlQuery"]["tableData"]
+        cols = [c["name"] for c in t["columns"]]
+        rows = t["rows"] if isinstance(t["rows"], list) else json.loads(t["rows"])
+        sm = {}
+        for row in rows:
+            rec = row if isinstance(row, dict) else dict(zip(cols, row))
+            sm[str(rec.get("month"))[:7]] = int(float(rec.get("sessions") or 0))
+        out["sessoes_mensais"] = sm
+        L = lambda a, b: (a - b) / (math.log(a) - math.log(b)) if a > 0 and b > 0 and a != b else a
+        dec, mm = [], [m for m in mensal if sm.get(m["mes"]) and m["mes"] < now.strftime("%Y-%m")]
+        for m0, m1 in zip(mm, mm[1:]):
+            S0, S1 = sm[m0["mes"]], sm[m1["mes"]]
+            C0, C1 = m0["pedidos"] / S0, m1["pedidos"] / S1
+            T0, T1 = m0["receita"] / m0["pedidos"], m1["receita"] / m1["pedidos"]
+            w = L(m1["receita"], m0["receita"])
+            dec.append({"de": m0["mes"], "para": m1["mes"], "receita0": m0["receita"], "receita1": m1["receita"],
+                        "sessoes": [S0, S1], "conversao": [round(C0 * 100, 2), round(C1 * 100, 2)], "ticket": [round(T0, 2), round(T1, 2)],
+                        "efeito_sessoes": round(w * math.log(S1 / S0), 2), "efeito_conversao": round(w * math.log(C1 / C0), 2),
+                        "efeito_ticket": round(w * math.log(T1 / T0), 2)})
+        out["lmdi"] = dec
+    except Exception as ex:
+        status["shopify_lmdi"] = "falhou: " + type(ex).__name__
     return out
 
 
