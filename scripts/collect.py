@@ -38,10 +38,12 @@ def shopify():
     gql = lambda q, v=None: http("POST", f"{base}/api/{API_VER}/graphql.json", H, {"query": q, "variables": v or {}})
 
     since = (now - dt.timedelta(days=190)).strftime("%Y-%m-%d")
-    q = """query($c:String,$q:String){orders(first:250,after:$c,query:$q,sortKey:CREATED_AT){
+    q = """query($c:String,$q:String){orders(first:50,after:$c,query:$q,sortKey:CREATED_AT){
       pageInfo{hasNextPage endCursor}
       nodes{createdAt cancelledAt displayFinancialStatus
-        currentTotalPriceSet{shopMoney{amount}} customer{id}}}}"""
+        currentTotalPriceSet{shopMoney{amount}} currentTotalDiscountsSet{shopMoney{amount}}
+        totalShippingPriceSet{shopMoney{amount}} customer{id}
+        lineItems(first:25){pageInfo{hasNextPage} nodes{title variantTitle sku currentQuantity discountedUnitPriceAfterAllDiscountsSet{shopMoney{amount}}}}}}}"""
     orders, cur = [], None
     for _ in range(40):
         r = gql(q, {"c": cur, "q": f"created_at:>={since}"})
@@ -61,12 +63,25 @@ def shopify():
         e = months.setdefault(m, {"mes": m, "pedidos": 0, "receita": 0.0, "clientes": set()})
         e["pedidos"] += 1
         e["receita"] += float(o["currentTotalPriceSet"]["shopMoney"]["amount"])
+        e["desconto"] = e.get("desconto", 0.0) + float(o["currentTotalDiscountsSet"]["shopMoney"]["amount"])
+        e["frete_cobrado"] = e.get("frete_cobrado", 0.0) + float(o["totalShippingPriceSet"]["shopMoney"]["amount"])
+        e["frete_gratis"] = e.get("frete_gratis", 0) + (float(o["totalShippingPriceSet"]["shopMoney"]["amount"]) == 0)
+        if o["lineItems"]["pageInfo"]["hasNextPage"]:
+            status["shopify_itens"] = "pedido com mais de 25 linhas"
+        it = e.setdefault("itens", {})
+        for li in o["lineItems"]["nodes"]:
+            k = (li["title"], li["variantTitle"] or "", li["sku"] or "")
+            x = it.setdefault(k, [0, 0.0])
+            x[0] += li["currentQuantity"]
+            x[1] += li["currentQuantity"] * float(li["discountedUnitPriceAfterAllDiscountsSet"]["shopMoney"]["amount"])
         if o["customer"]:
             e["clientes"].add(o["customer"]["id"])
     mensal = []
     for m in sorted(months):
         e = months[m]
-        mensal.append({"mes": m, "pedidos": e["pedidos"], "receita": round(e["receita"], 2), "clientes": len(e["clientes"])})
+        mensal.append({"mes": m, "pedidos": e["pedidos"], "receita": round(e["receita"], 2), "clientes": len(e["clientes"]),
+                       "desconto": round(e.get("desconto", 0), 2), "frete_cobrado": round(e.get("frete_cobrado", 0), 2), "frete_gratis": e.get("frete_gratis", 0),
+                       "itens": [[*k, v[0], round(v[1], 2)] for k, v in sorted(e.get("itens", {}).items(), key=lambda z: -z[1][0]) if v[0]]})
 
     # últimos 7 dias, diário
     d7 = {}
