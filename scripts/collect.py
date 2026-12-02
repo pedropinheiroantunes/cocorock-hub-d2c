@@ -241,8 +241,33 @@ def yever():
     return out
 
 
+# ---------------- WhatsApp Cloud API (só verificação, não envia nada) ----------------
+WA_PHONE_ID = "1463429203514774"
+WA_WABA_ID = "2116371782577743"
+
+
+def whatsapp():
+    tok = os.environ.get("WHATSAPP_TOKEN", "").strip()
+    if not tok:
+        raise RuntimeError("WHATSAPP_TOKEN ainda não cadastrado")
+    H = {"Authorization": f"Bearer {tok}"}
+    g = "https://graph.facebook.com/v23.0"
+    out = {}
+    try:
+        n = http("GET", f"{g}/{WA_PHONE_ID}?fields=verified_name,quality_rating,messaging_limit_tier,status", H)
+        out["numero"] = {k: n.get(k) for k in ("verified_name", "quality_rating", "messaging_limit_tier", "status")}
+    except urllib.error.HTTPError as e:
+        out["numero"] = f"falhou {e.code}"
+    try:
+        t = http("GET", f"{g}/{WA_WABA_ID}/message_templates?fields=name,status,category&limit=100", H)
+        out["modelos"] = sorted([{"nome": r.get("name"), "status": r.get("status"), "categoria": r.get("category")} for r in t.get("data", [])], key=lambda r: r["nome"] or "")
+    except urllib.error.HTTPError as e:
+        out["modelos"] = f"falhou {e.code}"
+    return out
+
+
 auto = {"gerado_em": now.isoformat(timespec="minutes")}
-for name, fn in (("shopify", shopify), ("martz", martz), ("meta", meta), ("yever", yever)):
+for name, fn in (("shopify", shopify), ("martz", martz), ("meta", meta), ("yever", yever), ("whatsapp", whatsapp)):
     try:
         auto[name] = fn()
         status[name] = "ok"
@@ -251,3 +276,10 @@ for name, fn in (("shopify", shopify), ("martz", martz), ("meta", meta), ("yever
 auto["status"] = status
 json.dump(auto, open(OUT, "w", encoding="utf-8"), ensure_ascii=False)
 print("status:", json.dumps(status, ensure_ascii=False))
+wa = auto.get("whatsapp") or {}
+if isinstance(wa.get("numero"), dict):
+    print("whatsapp numero:", wa["numero"].get("status"), wa["numero"].get("quality_rating"))
+if isinstance(wa.get("modelos"), list):
+    print("whatsapp modelos:", ", ".join(f"{m['nome']}={m['status']}" for m in wa["modelos"]))
+else:
+    print("whatsapp modelos:", wa.get("modelos"))

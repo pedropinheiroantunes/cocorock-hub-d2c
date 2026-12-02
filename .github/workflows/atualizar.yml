@@ -25,6 +25,7 @@ jobs:
           MARTZ_API_KEY: ${{ secrets.MARTZ_API_KEY }}
           META_TOKEN: ${{ secrets.META_TOKEN }}
           YEVER_API_TOKEN: ${{ secrets.YEVER_API_TOKEN }}
+          WHATSAPP_TOKEN: ${{ secrets.WHATSAPP_TOKEN }}
         run: python scripts/collect.py "$RUNNER_TEMP/auto.json"
       - name: Montar painel cifrado
         env:
