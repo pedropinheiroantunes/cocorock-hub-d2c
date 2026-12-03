@@ -149,6 +149,12 @@ def shopify():
                         "efeito_sessoes": round(w * math.log(S1 / S0), 2), "efeito_conversao": round(w * math.log(C1 / C0), 2),
                         "efeito_ticket": round(w * math.log(T1 / T0), 2)})
         out["lmdi"] = dec
+        r = gql(sq, {"q": "FROM sessions SHOW sessions GROUP BY day SINCE -185d UNTIL today ORDER BY day ASC"})
+        t = r["data"]["shopifyqlQuery"]["tableData"]
+        cols = [c["name"] for c in t["columns"]]
+        rows = t["rows"] if isinstance(t["rows"], list) else json.loads(t["rows"])
+        recs = [x if isinstance(x, dict) else dict(zip(cols, x)) for x in rows]
+        out["sessoes_diarias"] = {str(x.get("day"))[:10]: int(float(x.get("sessions") or 0)) for x in recs}
     except Exception as ex:
         status["shopify_lmdi"] = "falhou: " + type(ex).__name__
     return out
@@ -248,6 +254,23 @@ def meta():
                         "compras": int(acts.get("purchase", acts.get("offsite_conversion.fb_pixel_purchase", 0))),
                         "valor_compras": round(vals.get("purchase", vals.get("offsite_conversion.fb_pixel_purchase", 0)), 2)})
     out["anuncios_mensal"] = ads
+    dia = {}
+    for ac in accts[:3]:
+        r = get(f"{ac['id']}/insights", fields="spend,clicks,actions,action_values", time_increment=1, limit=500,
+                time_range=json.dumps({"since": (now - dt.timedelta(days=185)).strftime("%Y-%m-%d"), "until": now.strftime("%Y-%m-%d")}))
+        while True:
+            for row in r.get("data", []):
+                ac_ = {x["action_type"]: float(x["value"]) for x in row.get("actions", [])}
+                va_ = {x["action_type"]: float(x["value"]) for x in row.get("action_values", [])}
+                e = dia.setdefault(row["date_start"], [0.0, 0, 0, 0.0])
+                e[0] += float(row.get("spend", 0)); e[1] += int(row.get("clicks", 0))
+                e[2] += int(ac_.get("purchase", ac_.get("offsite_conversion.fb_pixel_purchase", 0)))
+                e[3] += va_.get("purchase", va_.get("offsite_conversion.fb_pixel_purchase", 0))
+            nx = (r.get("paging") or {}).get("next")
+            if not nx:
+                break
+            r = http("GET", nx)
+    out["diario"] = {k: [round(v[0], 2), v[1], v[2], round(v[3], 2)] for k, v in sorted(dia.items())}
     return out
 
 
@@ -265,12 +288,25 @@ def yever():
     rows = c.get("data", c if isinstance(c, list) else [])
     out = {"cupons_total": len(rows) if isinstance(rows, list) else None}
     # vendas por mês (histórico completo; a Shopify só libera os últimos 60 dias)
-    ms, page = {}, 1
+    ms, ds, uf, page = {}, {}, {}, 1
     while page <= 30:
         r = http("GET", f"{base}/order/list?page={page}", H)
         for o in r.get("orders", []):
             if o.get("status") != "paid":
                 continue
+            dd = ds.setdefault(o["created_at"][:10], {"p": 0, "r": 0.0, "f": 0.0, "g": 0, "d": 0.0, "i": {}, "u": {}})
+            dd["p"] += 1
+            dd["r"] += float(o.get("price_total") or 0)
+            dd["f"] += float(o.get("price_shipment") or 0)
+            dd["g"] += float(o.get("price_shipment") or 0) == 0
+            dd["d"] += sum(float(o.get(k) or 0) for k in ("price_coupon_discount", "price_offer_discount", "price_bxgy_discount", "price_payment_discount"))
+            st_uf = (o.get("shipping_address") or {}).get("province_code") or "?"
+            dd["u"][st_uf] = dd["u"].get(st_uf, 0) + 1
+            for pr in o.get("products", []):
+                kk = (pr.get("product_title") or "") + "|" + (pr.get("variant_title") or "")
+                y = dd["i"].setdefault(kk, [0, 0.0])
+                y[0] += int(pr.get("quantity") or 0)
+                y[1] = round(y[1] + int(pr.get("quantity") or 0) * float(pr.get("price") or 0), 2)
             e = ms.setdefault(o["created_at"][:7], {"pedidos": 0, "receita": 0.0, "frete_cobrado": 0.0, "frete_gratis": 0, "desconto": 0.0, "itens": {}})
             e["pedidos"] += 1
             e["receita"] += float(o.get("price_total") or 0)
@@ -285,6 +321,7 @@ def yever():
         if page >= int((r.get("paginate") or {}).get("last") or 1):
             break
         page += 1
+    out["diario"] = {k: {**v, "r": round(v["r"], 2), "f": round(v["f"], 2), "d": round(v["d"], 2)} for k, v in sorted(ds.items())}
     out["mensal"] = [{"mes": m, **{k: (round(v, 2) if isinstance(v, float) else v) for k, v in e.items() if k != "itens"},
                       "itens": [[*k, v[0], round(v[1], 2)] for k, v in sorted(e["itens"].items(), key=lambda z: -z[1][0]) if v[0]]} for m, e in sorted(ms.items())]
     # cupons únicos criados pelo robô (prefixo CROCK-)
@@ -307,33 +344,9 @@ def yever():
     return out
 
 
-# ---------------- WhatsApp Cloud API (só verificação, não envia nada) ----------------
-WA_PHONE_ID = "1463429203514774"
-WA_WABA_ID = "2116371782577743"
-
-
-def whatsapp():
-    tok = os.environ.get("WHATSAPP_TOKEN", "").strip()
-    if not tok:
-        raise RuntimeError("WHATSAPP_TOKEN ainda não cadastrado")
-    H = {"Authorization": f"Bearer {tok}"}
-    g = "https://graph.facebook.com/v23.0"
-    out = {}
-    try:
-        n = http("GET", f"{g}/{WA_PHONE_ID}?fields=verified_name,quality_rating,messaging_limit_tier,status", H)
-        out["numero"] = {k: n.get(k) for k in ("verified_name", "quality_rating", "messaging_limit_tier", "status")}
-    except urllib.error.HTTPError as e:
-        out["numero"] = f"falhou {e.code}"
-    try:
-        t = http("GET", f"{g}/{WA_WABA_ID}/message_templates?fields=name,status,category&limit=100", H)
-        out["modelos"] = sorted([{"nome": r.get("name"), "status": r.get("status"), "categoria": r.get("category")} for r in t.get("data", [])], key=lambda r: r["nome"] or "")
-    except urllib.error.HTTPError as e:
-        out["modelos"] = f"falhou {e.code}"
-    return out
-
 
 auto = {"gerado_em": now.isoformat(timespec="minutes")}
-for name, fn in (("shopify", shopify), ("martz", martz), ("meta", meta), ("yever", yever), ("whatsapp", whatsapp)):
+for name, fn in (("shopify", shopify), ("martz", martz), ("meta", meta), ("yever", yever)):
     try:
         auto[name] = fn()
         status[name] = "ok"
@@ -342,10 +355,3 @@ for name, fn in (("shopify", shopify), ("martz", martz), ("meta", meta), ("yever
 auto["status"] = status
 json.dump(auto, open(OUT, "w", encoding="utf-8"), ensure_ascii=False)
 print("status:", json.dumps(status, ensure_ascii=False))
-wa = auto.get("whatsapp") or {}
-if isinstance(wa.get("numero"), dict):
-    print("whatsapp numero:", wa["numero"].get("status"), wa["numero"].get("quality_rating"))
-if isinstance(wa.get("modelos"), list):
-    print("whatsapp modelos:", ", ".join(f"{m['nome']}={m['status']}" for m in wa["modelos"]))
-else:
-    print("whatsapp modelos:", wa.get("modelos"))
