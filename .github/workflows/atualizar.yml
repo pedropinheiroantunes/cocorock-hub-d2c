@@ -1,8 +1,9 @@
 name: Atualizar painel
 on:
   schedule:
-    - cron: "0 11,17,21 * * 1-5"   # 8h, 14h e 18h (Brasília), dias úteis
-    - cron: "0 13 * * 0,6"         # 10h nos fins de semana
+    - cron: "17 11,17,21 * * 1-5"  # 8h17, 14h17 e 18h17 (Brasília), dias úteis
+    - cron: "17 13 * * 0,6"        # 10h17 nos fins de semana
+    - cron: "47 0 * * *"           # 21h47 todo dia (reserva)
   workflow_dispatch:
 permissions:
   contents: write
